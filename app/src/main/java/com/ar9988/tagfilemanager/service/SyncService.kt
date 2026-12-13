@@ -11,7 +11,9 @@ import androidx.lifecycle.lifecycleScope
 import com.ar9988.domain.usecase.files.SyncStorageUseCase
 import com.ar9988.tagfilemanager.service.model.ScanRequest
 import com.ar9988.tagfilemanager.service.model.ScanRequestType
+import com.google.firebase.crashlytics.FirebaseCrashlytics
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.sample
@@ -77,6 +79,7 @@ class SyncService : LifecycleService() {
 
     companion object {
         const val NOTIFICATION_ID = 1001
+        private const val TAG = "SyncService"
     }
 
     @SuppressLint("DefaultLocale")
@@ -123,6 +126,13 @@ class SyncService : LifecycleService() {
                             .build()
                         notificationManager.notify(NOTIFICATION_ID, updatedNotification)
                     }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 여기서 잡지 않으면 lifecycleScope 에서 처리되지 않은 예외가 되어 앱 전체가 죽는다.
+                // 스캔 하나가 실패해도 다음 요청은 계속 처리하고, 원인은 Crashlytics 로 남긴다.
+                Log.e(TAG, "Scan failed: ${request.targetPath}", e)
+                FirebaseCrashlytics.getInstance().recordException(e)
             } finally {
                 if (syncStateHolder.scanQueue.isNotEmpty()) {
                     // 큐가 남아 있으면 isScanning 을 내리지 않는다.

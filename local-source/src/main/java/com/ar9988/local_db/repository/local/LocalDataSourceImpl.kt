@@ -12,6 +12,7 @@ import com.ar9988.domain.model.TagWithCount
 import com.ar9988.local_db.dao.ResourceDao
 import com.ar9988.local_db.dao.TagDao
 import com.ar9988.local_db.db.AppDatabase
+import com.ar9988.local_db.entity.ResourceEntity
 import com.ar9988.local_db.entity.ResourceTagCrossRef
 import com.ar9988.local_db.mapper.toDomain
 import com.ar9988.local_db.mapper.toEntity
@@ -83,8 +84,31 @@ class LocalDataSourceImpl(
         }
     }
 
+    /**
+     * 넣되, 같은 경로가 이미 있으면 그 행을 제자리에서 갱신하고 기존 id 를 돌려준다.
+     *
+     * 기존 행을 지우고 새로 넣으면(REPLACE) CASCADE 로 하위 항목과 태그가 사라진다.
+     * 스캔 중에 앱에서 폴더를 만들었거나, 취소된 스캔이 남긴 캐시로 같은 경로를 다시
+     * 넣는 경우에 실제로 일어나던 일이다.
+     */
     override suspend fun insertResource(resource: Resource) : Long {
-        return resourceDao.insertResource(resource.toEntity())
+        return appDatabase.withTransaction {
+            insertOrUpdateByPath(resource.toEntity())
+        }
+    }
+
+    private suspend fun insertOrUpdateByPath(entity: ResourceEntity): Long {
+        val insertedId = resourceDao.insertResource(entity)
+        if (insertedId != -1L) return insertedId
+        return updateConflicting(entity)
+    }
+
+    private suspend fun updateConflicting(entity: ResourceEntity): Long {
+        val existingId = resourceDao.getResourceByPath(entity.path)?.id
+            ?: entity.id.takeIf { it != 0L }
+            ?: error("insert 가 충돌했는데 기존 행을 찾지 못했다: ${entity.path}")
+        resourceDao.updateResource(entity.copy(id = existingId))
+        return existingId
     }
 
     override suspend fun addTagToResource(resourceId: Long, tagId: Long) {
@@ -92,7 +116,14 @@ class LocalDataSourceImpl(
     }
 
     override suspend fun insertAll(resources: List<Resource>) {
-        resourceDao.insertAll(resources.map { it.toEntity() })
+        if (resources.isEmpty()) return
+        appDatabase.withTransaction {
+            val entities = resources.map { it.toEntity() }
+            val ids = resourceDao.insertAll(entities)
+            ids.forEachIndexed { index, id ->
+                if (id == -1L) updateConflicting(entities[index])
+            }
+        }
     }
 
     override suspend fun deleteAll(resources: List<Resource>) {

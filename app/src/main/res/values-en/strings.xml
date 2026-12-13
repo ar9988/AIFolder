@@ -326,6 +326,7 @@
     <string name="error_not_found">File not found.</string>
     <string name="error_permission_denied">You don\'t have permission to access this file.</string>
     <string name="error_target_exists">An item with that name already exists.</string>
+    <string name="error_invalid_destination">A folder can\'t be moved or copied into itself or one of its subfolders.</string>
     <string name="error_io">Couldn\'t process the file.</string>
 
     <!-- ─────────── Dates ─────────── -->

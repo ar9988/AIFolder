@@ -14,6 +14,7 @@ fun Throwable?.toUiText(): UiText = when (this) {
     is DomainError.SameName -> UiText.res(R.string.error_same_name)
     is DomainError.TagNameTooShort -> UiText.res(R.string.error_tag_name_too_short)
     is DomainError.TargetExists -> UiText.res(R.string.error_target_exists)
+    is DomainError.InvalidDestination -> UiText.res(R.string.error_invalid_destination)
     is DomainError.NotFound -> UiText.res(R.string.error_not_found)
     is DomainError.PermissionDenied -> UiText.res(R.string.error_permission_denied)
     is DomainError.Io -> UiText.res(R.string.error_io)

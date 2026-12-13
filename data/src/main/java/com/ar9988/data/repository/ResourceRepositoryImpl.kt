@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.text.Normalizer
 import javax.inject.Inject
 
 class ResourceRepositoryImpl @Inject constructor(
@@ -148,6 +150,8 @@ class ResourceRepositoryImpl @Inject constructor(
         val movedFolders = mutableListOf<Pair<String, String>>() // oldPath, newPath
 
         runCatching {
+            requireValidDestination(targets.map { it.second }, targetParentPath)
+
             targets.forEach { it ->
                 val sourceFile = File(it.second)
                 val targetFile = File(targetParentPath, it.third)
@@ -186,6 +190,32 @@ class ResourceRepositoryImpl @Inject constructor(
             }
             Unit
         }
+    }
+
+    /**
+     * 목적지가 옮길 항목 자신이거나 그 아래면 거부한다.
+     *
+     * 막지 않으면 폴더를 자기 안으로 복사할 때 방금 만든 사본이 원본 목록에 다시 잡혀
+     * 경로 길이 한계에 닿을 때까지 끝없이 복사가 이어진다. 이동도 renameTo 가 실패하면
+     * 같은 복사 경로로 떨어지므로 똑같이 막아야 한다.
+     */
+    private fun requireValidDestination(sourcePaths: List<String>, targetParentPath: String) {
+        val destination = normalizedAbsolutePath(targetParentPath)
+        val invalid = sourcePaths.any { sourcePath ->
+            val source = normalizedAbsolutePath(sourcePath)
+            destination == source || destination.startsWith(source + File.separator)
+        }
+        if (invalid) throw DomainError.InvalidDestination
+    }
+
+    private fun normalizedAbsolutePath(path: String): String =
+        Normalizer.normalize(File(path).absoluteFile.normalize().path, Normalizer.Form.NFC)
+            .trimEnd(File.separatorChar)
+
+    private fun isSameFile(a: File, b: File): Boolean = try {
+        Files.isSameFile(a.toPath(), b.toPath())
+    } catch (_: Exception) {
+        false
     }
 
     private fun moveFileOrDirectory(source: File, target: File) {
@@ -230,11 +260,24 @@ class ResourceRepositoryImpl @Inject constructor(
             val newPath = if (parentPath.isEmpty()) newName else "$parentPath/$newName"
             val newFile = File(newPath)
 
-            if (oldFile.renameTo(newFile)) {
-                localDataSource.renameResource(resource.first,newName,newPath)
+            // rename(2) 는 대상 파일이 있으면 말없이 덮어쓴다. 반드시 먼저 막는다.
+            // 다만 대소문자만 바꾸는 경우, 대소문자를 구분하지 않는 저장소에서는
+            // newFile 이 "있다"고 나오지만 실은 같은 파일이다. 그건 통과시킨다.
+            if (newFile.exists() && !isSameFile(oldFile, newFile)) {
+                return@withContext Result.failure(DomainError.TargetExists)
+            }
 
-                if (newFile.isDirectory) {
-                    localDataSource.updateSubtreePath(resource.second, newPath)
+            if (oldFile.renameTo(newFile)) {
+                try {
+                    localDataSource.renameResource(resource.first, newName, newPath)
+
+                    if (newFile.isDirectory) {
+                        localDataSource.updateSubtreePath(resource.second, newPath)
+                    }
+                } catch (e: Exception) {
+                    // 색인을 못 고쳤으면 파일도 되돌려서 둘이 어긋나지 않게 한다.
+                    newFile.renameTo(oldFile)
+                    throw e
                 }
 
                 settingsRepository.updateSettings { currentSettings ->
@@ -320,6 +363,7 @@ class ResourceRepositoryImpl @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
 
         runCatching {
+            requireValidDestination(targets.map { it.second }, targetParentPath)
 
             targets.forEach { target ->
 

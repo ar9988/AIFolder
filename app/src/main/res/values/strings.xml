@@ -311,6 +311,7 @@
     <string name="error_not_found">파일을 찾을 수 없습니다.</string>
     <string name="error_permission_denied">파일에 접근할 권한이 없습니다.</string>
     <string name="error_target_exists">같은 이름의 항목이 이미 있습니다.</string>
+    <string name="error_invalid_destination">폴더를 자기 자신이나 그 하위 폴더 안으로 옮기거나 복사할 수 없습니다.</string>
     <string name="error_io">파일을 처리하지 못했습니다.</string>
 
     <!-- ─────────── 날짜 ─────────── -->

@@ -25,6 +25,9 @@ sealed class DomainError : Exception() {
     /** 같은 이름의 항목이 이미 있음. */
     data object TargetExists : DomainError()
 
+    /** 폴더를 자기 자신이나 그 하위 폴더 안으로 옮기거나 복사하려 함. */
+    data object InvalidDestination : DomainError()
+
     /** 대상 파일을 찾을 수 없음. */
     data object NotFound : DomainError()
 

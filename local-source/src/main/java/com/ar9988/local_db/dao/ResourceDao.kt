@@ -58,7 +58,11 @@ interface ResourceDao {
     fun getResourcesByTag(tagId: Long): Flow<List<ResourceWithTags>>
 
     // 3. 리소스 삽입 및 업데이트
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    //
+    // REPLACE 를 쓰면 안 된다. SQLite 의 REPLACE 는 충돌한 행을 지우고 새로 넣는데,
+    // 그 삭제에 ON DELETE CASCADE 가 걸려 하위 리소스와 태그 연결까지 함께 지워진다.
+    // 충돌하면 -1 을 돌려주고, 기존 행 갱신은 LocalDataSourceImpl 이 맡는다.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertResource(resource: ResourceEntity):Long
 
     // 4. 태그 연결 추가
@@ -68,8 +72,9 @@ interface ResourceDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addTagToResourceAll(crossRefs: List<ResourceTagCrossRef>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(resources: List<ResourceEntity>)
+    /** [insertResource] 와 같은 이유로 IGNORE. 충돌한 항목은 -1 로 돌아온다. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(resources: List<ResourceEntity>): List<Long>
 
     @Delete
     suspend fun deleteResourceTagCrossRef(refs:List<ResourceTagCrossRef>)
@@ -80,10 +85,12 @@ interface ResourceDao {
     @Query("DELETE FROM resource WHERE id IN (:ids)")
     suspend fun deleteAllByIds(ids: List<Long>)
 
+    // LIKE 를 쓰면 안 된다. 경로의 '_' 와 '%' 가 와일드카드가 되어 my_docs 가 myXdocs 까지
+    // 잡고, 대소문자도 무시한다. 접두사를 글자 그대로 비교한다.
     @Query("""
     DELETE FROM resource
-    WHERE path LIKE :folderPath || '/%'
-    OR path = :folderPath
+    WHERE path = :folderPath
+    OR SUBSTR(path, 1, LENGTH(:folderPath) + 1) = :folderPath || '/'
 """)
     suspend fun deleteByPath(folderPath: String)
 
@@ -110,7 +117,7 @@ interface ResourceDao {
     @Query("""
         UPDATE resource 
         SET path = :newPath || SUBSTR(path, LENGTH(:oldPath) + 1) 
-        WHERE path LIKE :oldPath || '/%'
+        WHERE SUBSTR(path, 1, LENGTH(:oldPath) + 1) = :oldPath || '/'
     """)
     suspend fun updateSubtreePath(oldPath: String, newPath: String)
 

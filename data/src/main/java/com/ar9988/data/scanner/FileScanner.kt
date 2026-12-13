@@ -49,6 +49,13 @@ class FileScanner @Inject constructor(
         fullRescan: Boolean = false
     ): Flow<ScanEvent> = channelFlow {
         profiler.start()
+
+        // 이전 스캔이 중간에 취소됐으면 버퍼와 캐시가 그때 상태로 남아 있다.
+        // 그대로 쓰면 지금 DB 와 다른 옛 목록을 기준으로 삽입·삭제를 판정하게 된다.
+        insertBuffer.clear()
+        updateBuffer.clear()
+        cache.clear()
+
         val settings = settingsUseCase().first()
 
         val excludedFolders = settings.excludedFolders

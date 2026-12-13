@@ -52,6 +52,7 @@ import com.ar9988.tagfilemanager.service.model.ScanRequestType
 import com.ar9988.tagfilemanager.ui.theme.getRandomColor
 import com.ar9988.tagfilemanager.util.nfc
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -353,12 +354,18 @@ class FilesViewModel @Inject constructor(
         if (targets.isEmpty()) return
 
         viewModelScope.launch {
-            before.tagging.statusMap.forEach { (tagId, status) ->
-                when (status) {
-                    TagSelectionState.ALL -> addTagToResourceUseCase(targets, tagId)
-                    TagSelectionState.NONE -> removeTagFromResourceUseCase(targets, tagId)
-                    TagSelectionState.SOME -> Unit
+            // DB 오류가 여기서 새면 viewModelScope 의 처리되지 않은 예외가 되어 앱이 죽는다.
+            runCatching {
+                before.tagging.statusMap.forEach { (tagId, status) ->
+                    when (status) {
+                        TagSelectionState.ALL -> addTagToResourceUseCase(targets, tagId)
+                        TagSelectionState.NONE -> removeTagFromResourceUseCase(targets, tagId)
+                        TagSelectionState.SOME -> Unit
+                    }
                 }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                toast(UiText.res(R.string.toast_tag_save_failed))
             }
         }
     }
@@ -437,10 +444,9 @@ class FilesViewModel @Inject constructor(
             var created = 0
             chosen.forEach { suggestion ->
                 createTagUseCase(suggestion.name, getRandomColor())
-                    .onSuccess { tag ->
-                        addTagToResourceUseCase(suggestion.fileIds, tag.id)
-                        created++
-                    }
+                    .mapCatching { tag -> addTagToResourceUseCase(suggestion.fileIds, tag.id) }
+                    .onSuccess { created++ }
+                    .onFailure { error -> if (error is CancellationException) throw error }
             }
 
             markStarterTagsSeen()
