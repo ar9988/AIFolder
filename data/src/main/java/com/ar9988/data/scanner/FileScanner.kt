@@ -11,7 +11,6 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import javax.inject.Inject
-import kotlin.math.abs
 import com.ar9988.data.scanner.model.ScanResult
 import com.ar9988.data.scanner.model.ScanType
 import com.ar9988.domain.usecase.common.SettingsUseCase
@@ -177,8 +176,21 @@ class FileScanner @Inject constructor(
                 .values
                 .toMutableList()
 
+            // 사라진 것이 있을 때만 이름 변경을 찾는다. 대부분의 폴더는 여기서 바로 넘어간다.
+            val renamedFrom = if (deletedResources.isEmpty()) {
+                emptyMap()
+            } else {
+                detectRenames(
+                    newFiles = scannedFiles.filter { it.normalizedPath !in existingResources },
+                    deleted = deletedResources,
+                )
+            }
+
+            // 위에서 이미 짝이 정해진 항목은 해시 매칭 후보에서 뺀다.
+            // 그러지 않으면 두 새 항목이 같은 옛 id 를 나눠 가질 수 있다.
+            val claimedIds = renamedFrom.values.mapTo(HashSet()) { it.id }
             val deletedByHash = deletedResources
-                .filter { it.fileHash != null }
+                .filter { it.fileHash != null && it.id !in claimedIds }
                 .associateBy { it.fileHash!! }
 
             val discoverStartedAt = System.nanoTime()
@@ -202,7 +214,8 @@ class FileScanner @Inject constructor(
                             parentId,
                             existingResources,
                             deletedResources,
-                            deletedByHash
+                            deletedByHash,
+                            renamedFrom[scanned.normalizedPath],
                         )
                     }.also { profiler.add(ScanProfiler.Phase.FILE_PROCESS, processStartedAt) }
                 }
@@ -337,7 +350,9 @@ class FileScanner @Inject constructor(
         parentId: Long?,
         existingResources: Map<String, Resource>,
         deletedResources: List<Resource>,
-        deletedByHash: Map<String, Resource>
+        deletedByHash: Map<String, Resource>,
+        /** [detectRenames] 가 이 항목의 옛 모습이라고 판정한 것. */
+        renamedFrom: Resource?,
     ): ScanResult? {
         val statStartedAt = System.nanoTime()
 
@@ -374,8 +389,7 @@ class FileScanner @Inject constructor(
         // 이미 읽어둔 속성을 넘긴다. 예전에는 여기서 isDirectory 와 lastModified 를
         // 다시 물어 파일마다 stat 이 더 나갔다. 첫 스캔은 조기 반환이 한 건도 없으므로
         // 전체 파일 수만큼 그대로 나갔다.
-        val dirMatched =
-            detectDirectoryRename(isDirectory, normalizedName, lastModified, deletedResources)
+        val dirMatched = renamedFrom?.takeIf { isDirectory }
 
         if (dirMatched != null) {
             return ScanResult(
@@ -390,6 +404,23 @@ class FileScanner @Inject constructor(
                 directory = file,
                 type = ScanType.DIRECTORY_RENAME,
                 oldPath = dirMatched.path
+            )
+        }
+
+        if (renamedFrom != null && !isDirectory) {
+            return ScanResult(
+                resource = renamedFrom.copy(
+                    path = normalizedPath,
+                    name = normalizedName,
+                    lastModified = lastModified,
+                    size = size,
+                    extension = extension,
+                    mimeType = mimeType
+                ),
+                parentId = parentId,
+                directory = null,
+                type = ScanType.UPDATE,
+                oldPath = renamedFrom.path
             )
         }
 
@@ -575,18 +606,55 @@ class FileScanner @Inject constructor(
         }
     }
 
-    private fun detectDirectoryRename(
-        isDirectory: Boolean,
-        normalizedName: String,
-        lastModified: Long,
-        deletedDirs: List<Resource>
-    ): Resource? {
-        if (!isDirectory) return null
-        return deletedDirs.firstOrNull {
-            it.isDirectory &&
-                    it.name == normalizedName &&
-                    abs(it.lastModified - lastModified) < 2000
+    /**
+     * 이 폴더에서 사라진 항목과 새로 생긴 항목을 짝지어 앱 밖에서 한 이름 변경을 찾는다.
+     *
+     * 예전에는 "이름이 같은" 사라진 폴더만 찾았다. 같은 부모 안에서 이름이 같으면 경로도
+     * 같으므로 한 번도 맞을 수가 없었고, 폴더 이름을 바꾸면 그 아래 태그가 전부 사라졌다.
+     *
+     * 사라진 항목이 있는 폴더에서만 불리므로 여기서의 추가 stat · 목록 읽기는 드물다.
+     */
+    private suspend fun detectRenames(
+        newFiles: List<ScannedFile>,
+        deleted: List<Resource>,
+    ): Map<String, Resource> {
+        if (newFiles.isEmpty()) return emptyMap()
+        val hasDeletedDirectory = deleted.any { it.isDirectory }
+
+        val newEntries = newFiles.mapNotNull { scanned ->
+            val attributes = try {
+                Files.readAttributes(scanned.file.toPath(), BasicFileAttributes::class.java)
+            } catch (_: Exception) {
+                return@mapNotNull null
+            }
+            val isDirectory = attributes.isDirectory
+            RenameMatcher.NewEntry(
+                path = scanned.normalizedPath,
+                isDirectory = isDirectory,
+                size = if (isDirectory) 0L else attributes.size(),
+                lastModified = attributes.lastModifiedTime().toMillis(),
+                childNames = if (isDirectory && hasDeletedDirectory) {
+                    scanned.file.list().orEmpty()
+                        .mapTo(HashSet()) { Normalizer.normalize(it, Normalizer.Form.NFC) }
+                } else {
+                    emptySet()
+                },
+            )
         }
+
+        val deletedEntries = deleted.map { resource ->
+            RenameMatcher.DeletedEntry(
+                resource = resource,
+                childNames = if (resource.isDirectory && newEntries.any { it.isDirectory }) {
+                    localDataSource.getResourcesInFolderOnce(resource.id)
+                        .mapTo(HashSet()) { it.name }
+                } else {
+                    emptySet()
+                },
+            )
+        }
+
+        return RenameMatcher.match(newEntries, deletedEntries)
     }
 
     /**
